@@ -46,8 +46,8 @@ describe('parseCsv: 基本', () => {
     assert.equal(r.trailingNewline, false);
   });
 
-  test('文字列中の BOM を取り除く', () => {
-    assert.deepEqual(parseCsv('﻿a,b\n1,2\n').rows, [['a', 'b'], ['1', '2']]);
+  test('parseCsv は先頭の U+FEFF を除去せずデータとして扱う（BOM の除去は decodeUtf8 の役割）', () => {
+    assert.deepEqual(parseCsv('\uFEFFa,b\n1,2\n').rows, [['\uFEFFa', 'b'], ['1', '2']]);
   });
 
   test('空のフィールドを保持する', () => {
@@ -65,7 +65,8 @@ describe('parseCsv: 基本', () => {
 
   test('空のファイルはエラー', () => {
     assert.throws(() => parseCsv(''), CsvError);
-    assert.throws(() => parseCsv('﻿'), CsvError);
+    // BOM だけのファイル
+    assert.throws(() => parseCsv(decodeUtf8(new Uint8Array([0xef, 0xbb, 0xbf]))), CsvError);
   });
 });
 
@@ -170,5 +171,82 @@ describe('往復（parse → serialize）', () => {
     const { rows } = parseCsv('"a","b"\n"1","2"\n');
     const again = parseCsv(serializeCsv(rows)).rows;
     assert.deepEqual(again, rows);
+  });
+});
+
+// バイト列 → デコード → 解析 → 出力 → 再デコード → 再解析 を行い、セル値・列数・レコード数が保たれることを確認する
+function assertRoundTrip(input) {
+  const bytes = typeof input === 'string' ? utf8(input) : input;
+  const first = parseCsv(decodeUtf8(bytes));
+  validateRows(first.rows);
+  const output = serializeCsv(first.rows, first);
+  const second = parseCsv(decodeUtf8(utf8(output)));
+  validateRows(second.rows);
+  assert.equal(second.rows.length, first.rows.length, 'レコード数');
+  assert.equal(second.rows[0].length, first.rows[0].length, '列数');
+  assert.deepEqual(second.rows, first.rows, 'セル値');
+  return { rows: first.rows, output };
+}
+
+describe('1 列で値が空文字列のレコード（M1 の回帰テスト）', () => {
+  test('a\\n"" ：末尾改行のない最終レコードが消えない', () => {
+    const { rows, output } = assertRoundTrip('a\n""');
+    assert.deepEqual(rows, [['a'], ['']]);
+    assert.equal(output, 'a\n""');
+  });
+
+  test('a\\n""\\n ：末尾改行あり', () => {
+    const { rows, output } = assertRoundTrip('a\n""\n');
+    assert.deepEqual(rows, [['a'], ['']]);
+    assert.equal(output, 'a\n""\n');
+  });
+
+  test('"" ：ヘッダーだけで、その列名が空文字列', () => {
+    const { rows, output } = assertRoundTrip('""');
+    assert.deepEqual(rows, [['']]);
+    assert.equal(output, '""');
+  });
+
+  test('空文字列のレコードが複数続く', () => {
+    const { rows, output } = assertRoundTrip('a\r\n""\r\n""\r\n""');
+    assert.deepEqual(rows, [['a'], [''], [''], ['']]);
+    assert.equal(output, 'a\r\n""\r\n""\r\n""');
+  });
+
+  test('空文字列のレコードが途中と末尾にある', () => {
+    const { rows } = assertRoundTrip('a\n""\nb\n""\n""');
+    assert.deepEqual(rows, [['a'], [''], ['b'], [''], ['']]);
+  });
+
+  test('クォートなしの空行も空文字列のレコードとして保持される', () => {
+    const { rows, output } = assertRoundTrip('a\n\n\nb\n');
+    assert.deepEqual(rows, [['a'], [''], [''], ['b']]);
+    assert.equal(output, 'a\n""\n""\nb\n');
+  });
+
+  test('複数列で全セルが空の行は従来どおり出力する', () => {
+    const { output } = assertRoundTrip('a,b\n,\n"",""\n');
+    assert.equal(output, 'a,b\n,\n,\n');
+  });
+});
+
+describe('BOM の扱い（L1 の回帰テスト）', () => {
+  const BOM = [0xef, 0xbb, 0xbf];
+
+  test('BOM が 1 つなら従来どおり除去される', () => {
+    const { rows, output } = assertRoundTrip(new Uint8Array([...BOM, ...utf8('a,b\n1,2\n')]));
+    assert.deepEqual(rows[0], ['a', 'b']);
+    assert.equal(output, 'a,b\n1,2\n');
+  });
+
+  test('BOM が 2 つ続く場合、2 つ目は 1 列目の列名の一部として保持される', () => {
+    const { rows, output } = assertRoundTrip(new Uint8Array([...BOM, ...BOM, ...utf8('a,b\n1,2\n')]));
+    assert.deepEqual(rows[0], ['\uFEFFa', 'b']);
+    // 出力の先頭が BOM と誤認されないようクォートされる
+    assert.equal(output, '"\uFEFFa",b\n1,2\n');
+  });
+
+  test('先頭が U+FEFF の値は位置に関係なくクォートされる', () => {
+    assert.equal(serializeCsv([['x', '\uFEFFy']], { lineEnding: '\n' }), 'x,"\uFEFFy"\n');
   });
 });

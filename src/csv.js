@@ -9,7 +9,8 @@ export class CsvError extends Error {
 
 /**
  * バイト列を UTF-8 として厳密にデコードする。
- * 不正なバイト列は置換文字（U+FFFD）にせずエラーにする。先頭の BOM は取り除く。
+ * 不正なバイト列は置換文字（U+FFFD）にせずエラーにする。
+ * 先頭の BOM は 1 つだけ取り除く（BOM の除去はこの関数だけで行い、parseCsv では行わない）。
  * @param {ArrayBuffer|Uint8Array} bytes
  * @returns {string}
  */
@@ -23,11 +24,11 @@ export function decodeUtf8(bytes) {
 
 /**
  * CSV テキストを解析する。
+ * 先頭の U+FEFF もデータとして扱う（BOM は decodeUtf8 で除去済みである前提）。
  * @param {string} text BOM を含まない CSV テキスト
  * @returns {{ rows: string[][], lineEnding: '\r\n' | '\n', trailingNewline: boolean }}
  */
 export function parseCsv(text) {
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   if (text === '') throw new CsvError('ファイルが空です。');
 
   const rows = [];
@@ -138,12 +139,20 @@ export function validateRows(rows) {
   }
 }
 
+// 先頭の U+FEFF もクォートする。出力の先頭に来た場合に、再読み込みで BOM と誤認されて消えるのを防ぐ。
 function needsQuote(value) {
-  return /[",\r\n]/.test(value);
+  return /[",\r\n]|^\uFEFF/.test(value);
 }
 
 function quoteField(value) {
   return needsQuote(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+function serializeRow(row) {
+  // 値が空文字列 1 つだけの行は "" と出力する。そのまま出力すると空行になり、
+  // 末尾改行がない最終行では行ごと消え、他のツールでは空行として読み飛ばされるため。
+  if (row.length === 1 && row[0] === '') return '""';
+  return row.map(quoteField).join(',');
 }
 
 /**
@@ -153,6 +162,6 @@ function quoteField(value) {
  * @returns {string}
  */
 export function serializeCsv(rows, { lineEnding = '\r\n', trailingNewline = true } = {}) {
-  const body = rows.map((row) => row.map(quoteField).join(',')).join(lineEnding);
+  const body = rows.map(serializeRow).join(lineEnding);
   return trailingNewline && rows.length > 0 ? body + lineEnding : body;
 }

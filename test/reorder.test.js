@@ -60,6 +60,12 @@ describe('reorderColumns', () => {
     assert.deepEqual(reorderColumns([['x', 'x'], ['1', '2']], [1, 0]), [['x', 'x'], ['2', '1']]);
   });
 
+  test('1 列の CSV で空文字列のレコードを含んでも欠損しない', () => {
+    const { rows: parsed, lineEnding, trailingNewline } = parseCsv('a\n""\n""');
+    const out = serializeCsv(reorderColumns(parsed, [0]), { lineEnding, trailingNewline });
+    assert.deepEqual(parseCsv(out).rows, [['a'], [''], ['']]);
+  });
+
   test('不正な並び順はエラー', () => {
     assert.throws(() => reorderColumns(rows, [0, 1]), RangeError);
     assert.throws(() => reorderColumns(rows, [0, 0, 1]), RangeError);
