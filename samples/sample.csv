@@ -1,0 +1,6 @@
+id,name,email,memo
+1,山田 太郎,yamada@example.com,"住所: 東京都, 千代田区"
+2,"Suzuki ""Ichiro""",suzuki@example.com,"1行目
+2行目"
+3,佐藤 花子,sato@example.com,
+4,=1+1,formula@example.com,数式に見える値もそのまま保存されます

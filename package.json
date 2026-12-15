@@ -1,0 +1,14 @@
+{
+  "name": "csv-tool-practice",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ブラウザで CSV の列の順番を並べ替えてダウンロードする小さな Web アプリ",
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/serve.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
