@@ -1,6 +1,14 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSession, outputFileName, errorMessage, readCsvFile } from '../src/session.js';
+import {
+  createSession,
+  outputFileName,
+  errorMessage,
+  readCsvFile,
+  isFileTooLarge,
+  MAX_FILE_SIZE,
+  FILE_TOO_LARGE_MESSAGE,
+} from '../src/session.js';
 import { CsvError } from '../src/csv.js';
 
 const encoder = new TextEncoder();
@@ -231,5 +239,128 @@ describe('session: 補助関数', () => {
 
   test('readCsvFile は列数不一致をエラーにする', async () => {
     await assert.rejects(readCsvFile({ arrayBuffer: async () => encoder.encode('a,b\n1\n').buffer }), CsvError);
+  });
+});
+
+/** size を指定でき、arrayBuffer() の呼び出し回数を数える疑似ファイル */
+function sizedFile(name, content, size) {
+  const file = deferredFile(name, content);
+  const arrayBuffer = file.arrayBuffer;
+  file.size = size;
+  file.reads = 0;
+  file.arrayBuffer = () => {
+    file.reads += 1;
+    return arrayBuffer();
+  };
+  return file;
+}
+
+describe('session: ファイルサイズの上限（20 MiB）', () => {
+  test('上限は 20 × 1024 × 1024 bytes', () => {
+    assert.equal(MAX_FILE_SIZE, 20_971_520);
+    assert.match(FILE_TOO_LARGE_MESSAGE, /ファイルサイズが上限を超えています/);
+    assert.match(FILE_TOO_LARGE_MESSAGE, /20 MiB/);
+  });
+
+  test('isFileTooLarge の境界値と size がない場合', () => {
+    assert.equal(isFileTooLarge({ size: MAX_FILE_SIZE }), false);
+    assert.equal(isFileTooLarge({ size: MAX_FILE_SIZE + 1 }), true);
+    assert.equal(isFileTooLarge({ size: 0 }), false);
+    assert.equal(isFileTooLarge({}), false);
+    assert.equal(isFileTooLarge({ size: '99999999' }), false);
+  });
+
+  test('ちょうど 20 MiB はサイズ制限で拒否せず、通常どおり読み込む', async () => {
+    const { session } = newSession();
+    const f = sizedFile('just.csv', A_CSV, MAX_FILE_SIZE);
+    const loading = session.load(f);
+    assert.equal(session.state.status, 'loading');
+    f.finish();
+    await loading;
+    assert.equal(f.reads, 1);
+    assert.equal(session.state.status, 'ready');
+    assert.deepEqual(session.state.data.rows, [['name', 'city'], ['Alice', 'Tokyo']]);
+  });
+
+  test('ちょうど 20 MiB でも内容が不正なら既存どおりエラー', async () => {
+    const { session } = newSession();
+    const f = sizedFile('just.csv', INVALID_UTF8, MAX_FILE_SIZE);
+    const loading = session.load(f);
+    f.finish();
+    await loading;
+    assert.equal(session.state.status, 'error');
+    assert.match(session.state.error, /UTF-8/);
+    assert.notEqual(session.state.error, FILE_TOO_LARGE_MESSAGE);
+  });
+
+  test('20 MiB + 1 バイトは内容を読み込まずにエラーにする', async () => {
+    const { session, changes } = newSession();
+    let readCalls = 0;
+    const s2 = createSession({
+      read: async () => {
+        readCalls += 1;
+        throw new Error('呼ばれてはいけない');
+      },
+    });
+    const f = sizedFile('big.csv', A_CSV, MAX_FILE_SIZE + 1);
+    await session.load(f);
+    await s2.load(f);
+    assert.equal(f.reads, 0);
+    assert.equal(readCalls, 0);
+    assert.deepEqual(changes, ['error']);
+    assert.deepEqual(session.state, { status: 'error', fileName: 'big.csv', error: FILE_TOO_LARGE_MESSAGE });
+    assert.equal(s2.state.error, FILE_TOO_LARGE_MESSAGE);
+    assert.equal(session.buildDownload(), null);
+  });
+
+  test('読み込み済み（ready）の後にサイズ超過ファイルを選ぶと、以前の内容はダウンロード・編集できない', async () => {
+    const { session } = newSession();
+    const a = deferredFile('A.csv', A_CSV);
+    const pa = session.load(a);
+    a.finish();
+    await pa;
+    session.move(1, -1);
+    assert.equal(session.state.status, 'ready');
+
+    await session.load(sizedFile('big.csv', A_CSV, MAX_FILE_SIZE + 1));
+    assert.equal(session.state.status, 'error');
+    assert.equal(session.state.fileName, 'big.csv');
+    assert.equal(session.buildDownload(), null);
+    session.move(0, 1);
+    session.resetOrder();
+    assert.equal(session.state.status, 'error');
+    assert.equal(session.state.data, undefined);
+  });
+
+  for (const outcome of ['成功', '失敗']) {
+    test(`A読み込み中 → サイズ超過 B 選択 → A ${outcome}：B のエラー状態が維持される`, async () => {
+      const { session, changes } = newSession();
+      const a = deferredFile('A.csv', A_CSV);
+      const b = sizedFile('B.csv', B_CSV, MAX_FILE_SIZE + 1);
+      const pa = session.load(a);
+      await session.load(b);
+      if (outcome === '成功') a.finish();
+      else a.fail();
+      await pa;
+      assert.equal(b.reads, 0);
+      assert.deepEqual(session.state, { status: 'error', fileName: 'B.csv', error: FILE_TOO_LARGE_MESSAGE });
+      assert.equal(session.buildDownload(), null);
+      assert.deepEqual(changes, ['loading', 'error']);
+    });
+  }
+
+  test('サイズ超過の後に正常な小さい CSV を選ぶと、従来どおり並べ替えてダウンロードできる', async () => {
+    const { session } = newSession();
+    await session.load(sizedFile('big.csv', B_CSV, MAX_FILE_SIZE + 1));
+    const b = sizedFile('B.csv', B_CSV, encoder.encode(B_CSV).byteLength);
+    const pb = session.load(b);
+    b.finish();
+    await pb;
+    session.move(2, -1);
+    session.move(1, -1);
+    assert.deepEqual(session.buildDownload(), {
+      fileName: 'B_reordered.csv',
+      csv: 'price,id,product\r\n100,1,Pen\r\n200,2,Note\r\n',
+    });
   });
 });
