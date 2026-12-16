@@ -5,6 +5,21 @@
 import { CsvError, decodeUtf8, parseCsv, serializeCsv, validateRows } from './csv.js';
 import { initialOrder, moveColumn, reorderColumns } from './reorder.js';
 
+/** 読み込めるファイルサイズの上限（20 MiB = 20 × 1024 × 1024 bytes） */
+export const MAX_FILE_SIZE = 20 * 1024 * 1024;
+
+/** サイズ超過時に表示するエラーメッセージ */
+export const FILE_TOO_LARGE_MESSAGE = 'ファイルサイズが上限を超えています（上限：20 MiB）。';
+
+/**
+ * File API の size だけを見て、上限を超えているかを判定する（内容は読み込まない）。
+ * size が数値でない疑似ファイルは判定対象外（false）とする。
+ * @param {{ size?: number }} file
+ */
+export function isFileTooLarge(file) {
+  return typeof file?.size === 'number' && file.size > MAX_FILE_SIZE;
+}
+
 /**
  * File（または arrayBuffer() を持つオブジェクト）を読み込み、検証済みの解析結果を返す。
  * @param {{ arrayBuffer(): Promise<ArrayBuffer> }} file
@@ -53,10 +68,15 @@ export function createSession({ read = readCsvFile, onChange = () => {} } = {}) 
 
     /**
      * ファイルを読み込む。開始と同時に以前の編集状態を破棄し、ダウンロードできない状態にする。
-     * @param {{ name: string, arrayBuffer(): Promise<ArrayBuffer> }} file
+     * サイズが上限を超えるファイルは、内容を読み込まずにエラー状態にする。
+     * @param {{ name: string, size?: number, arrayBuffer(): Promise<ArrayBuffer> }} file
      */
     async load(file) {
-      const id = ++latest;
+      const id = ++latest; // サイズ超過でも連番を進め、読み込み中の古い選択の結果を無効にする
+      if (isFileTooLarge(file)) {
+        set({ status: 'error', fileName: file.name, error: FILE_TOO_LARGE_MESSAGE });
+        return;
+      }
       set({ status: 'loading', fileName: file.name });
       let data;
       try {
