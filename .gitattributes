@@ -1,0 +1,2 @@
+# サンプル CSV の改行コード（CRLF）をそのまま保持する
+samples/*.csv -text
