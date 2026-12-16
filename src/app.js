@@ -1,86 +1,85 @@
 // 画面の操作。CSV の値は必ず textContent で表示し、innerHTML は使わない（XSS 対策）。
-import { decodeUtf8, parseCsv, serializeCsv, validateRows, CsvError } from './csv.js';
-import { initialOrder, moveColumn, reorderColumns } from './reorder.js';
+// 状態（読み込み中・エラー・編集中）の管理は session.js が行い、ここでは表示だけを担当する。
+import { reorderColumns } from './reorder.js';
+import { createSession } from './session.js';
 
 const PREVIEW_ROWS = 5;
 
 const $ = (id) => document.getElementById(id);
 const fileInput = $('file');
+const statusBox = $('status');
 const errorBox = $('error');
 const editor = $('editor');
 const columnList = $('columns');
 const preview = $('preview');
+const downloadButton = $('download');
+const resetButton = $('reset');
 
-/** @type {{ rows: string[][], lineEnding: string, trailingNewline: boolean, fileName: string, order: number[] } | null} */
-let state = null;
+const session = createSession({ onChange: render });
 
-fileInput.addEventListener('change', async () => {
+fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
-  if (!file) return;
-  try {
-    const text = decodeUtf8(await file.arrayBuffer());
-    const parsed = parseCsv(text);
-    validateRows(parsed.rows);
-    state = { ...parsed, fileName: file.name, order: initialOrder(parsed.rows[0].length) };
-    showError(null);
-    render();
-  } catch (err) {
-    state = null;
-    editor.hidden = true;
-    showError(err instanceof CsvError ? err.message : `読み込みに失敗しました：${err.message}`);
-  }
+  // 同じファイルを再選択しても change が発生するよう、選択を毎回クリアする
+  fileInput.value = '';
+  if (file) session.load(file);
 });
 
 columnList.addEventListener('click', (event) => {
   const button = event.target.closest('button[data-delta]');
-  if (!button || !state) return;
+  if (!button || button.disabled) return;
   const index = Number(button.dataset.index);
   const delta = Number(button.dataset.delta);
-  state.order = moveColumn(state.order, index, delta);
-  render();
-  // 移動した列のボタンにフォーカスを追従させる（キーボード操作のため）
-  const target = index + delta;
-  const selector = `button[data-index="${target}"][data-delta="${delta}"]`;
-  const next = columnList.querySelector(selector) ?? columnList.querySelector(`button[data-index="${target}"]:not(:disabled)`);
-  next?.focus();
+  session.move(index, delta);
+  focusMovedColumn(index + delta, delta);
 });
 
-$('reset').addEventListener('click', () => {
-  if (!state) return;
-  state.order = initialOrder(state.order.length);
-  render();
-});
+resetButton.addEventListener('click', () => session.resetOrder());
 
-$('download').addEventListener('click', () => {
-  if (!state) return;
-  const csv = serializeCsv(reorderColumns(state.rows, state.order), {
-    lineEnding: state.lineEnding,
-    trailingNewline: state.trailingNewline,
-  });
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+downloadButton.addEventListener('click', () => {
+  const download = session.buildDownload();
+  if (!download) return; // 読み込み中・エラー時はダウンロードしない
+  const url = URL.createObjectURL(new Blob([download.csv], { type: 'text/csv;charset=utf-8' }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = outputFileName(state.fileName);
+  a.download = download.fileName;
   document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 0);
 });
 
-function outputFileName(name) {
-  const base = name.replace(/\.csv$/i, '');
-  return `${base}_reordered.csv`;
+/**
+ * 移動した列のボタンにフォーカスを追従させる（キーボード操作のため）。
+ * 同じ向きのボタンが無効（先頭・末尾に達した）なら逆向きのボタンにし、無効なボタンには移さない。
+ */
+function focusMovedColumn(position, delta) {
+  const candidates = [delta, -delta].map((d) =>
+    columnList.querySelector(`button[data-index="${position}"][data-delta="${d}"]`),
+  );
+  candidates.find((button) => button && !button.disabled)?.focus();
 }
 
-function showError(message) {
-  errorBox.hidden = message === null;
-  errorBox.textContent = message ?? '';
+function render(state) {
+  const ready = state.status === 'ready';
+  editor.hidden = !ready;
+  downloadButton.disabled = !ready;
+  resetButton.disabled = !ready;
+  fileInput.setAttribute('aria-busy', String(state.status === 'loading'));
+
+  errorBox.hidden = state.status !== 'error';
+  errorBox.textContent = state.status === 'error' ? state.error : '';
+
+  statusBox.textContent =
+    state.status === 'loading' ? `「${state.fileName}」を読み込み中です…`
+    : state.status === 'ready' ? `「${state.fileName}」を読み込みました。`
+    : state.status === 'error' ? `「${state.fileName}」を読み込めませんでした。`
+    : '';
+
+  if (ready) renderEditor(state);
 }
 
-function render() {
-  const { rows, order } = state;
+function renderEditor({ data: { rows }, order }) {
   const header = rows[0];
-  editor.hidden = false;
   $('summary').textContent = `（${header.length} 列 / データ ${rows.length - 1} 件）`;
 
   columnList.replaceChildren(

@@ -11,6 +11,8 @@
     h1 { font-size: 1.5rem; margin: 0 0 4px; }
     h2 { font-size: 1.1rem; margin: 0 0 8px; }
     p.note { color: #57606a; margin: 0 0 16px; font-size: .9rem; }
+    #status { color: #57606a; margin: 8px 0 0; font-size: .9rem; }
+    #status:empty { display: none; }
     section { background: #fff; border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
     #error { color: #cf222e; background: #ffebe9; border: 1px solid #ff8182; border-radius: 6px; padding: 8px 12px; margin-top: 12px; }
     #columns { list-style: none; padding: 0; margin: 0; }
@@ -35,6 +37,7 @@
   <section>
     <label for="file">CSV ファイルを選択：</label>
     <input type="file" id="file" accept=".csv,text/csv">
+    <p id="status" role="status" aria-live="polite"></p>
     <div id="error" role="alert" hidden></div>
   </section>
 
@@ -43,8 +46,8 @@
       <h2>列の順番 <small id="summary"></small></h2>
       <ol id="columns"></ol>
       <div class="actions" style="margin-top:12px">
-        <button type="button" id="reset">元の順番に戻す</button>
-        <button type="button" id="download" class="primary">並べ替えた CSV をダウンロード</button>
+        <button type="button" id="reset" disabled>元の順番に戻す</button>
+        <button type="button" id="download" class="primary" disabled>並べ替えた CSV をダウンロード</button>
       </div>
     </section>
 
